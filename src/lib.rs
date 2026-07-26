@@ -10,6 +10,9 @@ extern crate log;
 #[macro_use]
 mod test_util;
 
+#[cfg(test)]
+mod vue_tests;
+
 pub mod ast_parser;
 pub mod context;
 mod control_flow;

@@ -96,6 +96,62 @@ pub struct LintConfig {
   pub default_jsx_fragment_factory: Option<String>,
 }
 
+// Preprocesses a Vue Single File Component (`.vue`) to extract its script content.
+//
+// Matches all `<script>` and `<script setup>` tags, replacing all characters outside
+// these blocks (including the tags themselves) with whitespace of the exact same UTF-8
+// byte length (while keeping newlines `\n` and `\r`). This preserves character/line
+// offsets so AST-based diagnostics map accurately to the original file.
+//
+// If any script block specifies TypeScript (`lang="ts"` or `lang="tsx"`), this returns
+// `MediaType::Tsx` to enable TSX parsing. Otherwise, it returns `MediaType::Jsx`.
+fn preprocess_vue_file(source: &str) -> (String, MediaType) {
+  use once_cell::sync::Lazy;
+  use regex::Regex;
+
+  static VUE_SCRIPT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?s)(<script(?:\s+[^>]*)?>)(.*?)(</script>)"#).unwrap()
+  });
+
+  static TS_LANG_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"\blang\s*=\s*['"]?ts[x]?['"]?"#).unwrap()
+  });
+
+  let mut is_tsx = false;
+  let mut ranges = Vec::new();
+
+  for caps in VUE_SCRIPT_RE.captures_iter(source) {
+    let opening_tag = caps.get(1).unwrap().as_str();
+    if TS_LANG_RE.is_match(opening_tag) {
+      is_tsx = true;
+    }
+    let content = caps.get(2).unwrap();
+    ranges.push(content.range());
+  }
+
+  let media_type = if is_tsx {
+    MediaType::Tsx
+  } else {
+    MediaType::Jsx
+  };
+
+  let mut processed = String::with_capacity(source.len());
+  for (byte_idx, c) in source.char_indices() {
+    let is_inside_script = ranges.iter().any(|r| r.contains(&byte_idx));
+    if is_inside_script {
+      processed.push(c);
+    } else if c == '\n' || c == '\r' {
+      processed.push(c);
+    } else {
+      for _ in 0..c.len_utf8() {
+        processed.push(' ');
+      }
+    }
+  }
+
+  (processed, media_type)
+}
+
 impl Linter {
   pub fn new(options: LinterOptions) -> Self {
     let ctx = LinterContext::new(options);
@@ -111,9 +167,15 @@ impl Linter {
   /// If you have an already parsed file, use `Linter::lint_with_ast` instead.
   pub fn lint_file(
     &self,
-    options: LintFileOptions,
+    mut options: LintFileOptions,
   ) -> Result<(ParsedSource, Vec<LintDiagnostic>), ParseDiagnostic> {
     let _mark = PerformanceMark::new("Linter::lint");
+
+    if options.specifier.path().ends_with(".vue") {
+      let (processed, media_type) = preprocess_vue_file(&options.source_code);
+      options.source_code = processed;
+      options.media_type = media_type;
+    }
 
     let parse_result = {
       let _mark = PerformanceMark::new("ast_parser.parse_program");

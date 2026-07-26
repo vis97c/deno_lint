@@ -507,6 +507,9 @@ struct NoUnusedVarVisitor<'c, 'view> {
   context: &'c mut Context<'view>,
   used_vars: HashSet<Id>,
   used_types: HashSet<Id>,
+  // Current nesting depth of lexical blocks or scopes (functions, loops, block statements).
+  // A depth of 0 corresponds to the module/top-level scope.
+  depth: usize,
 }
 
 impl<'c, 'view> NoUnusedVarVisitor<'c, 'view> {
@@ -519,6 +522,7 @@ impl<'c, 'view> NoUnusedVarVisitor<'c, 'view> {
       context,
       used_vars,
       used_types,
+      depth: 0,
     }
   }
 }
@@ -564,6 +568,12 @@ impl NoUnusedVarVisitor<'_, '_> {
       return;
     }
 
+    // In Vue files, skip linting unused variables and imports declared at the top-level
+    // (depth == 0) since they are implicitly exported and accessible in the SFC `<template>`.
+    if self.context.specifier().path().ends_with(".vue") && self.depth == 0 {
+      return;
+    }
+
     if !self.used_vars.contains(&inner.to_id()) {
       // The variable is not used.
       self.context.add_diagnostic_with_hint(
@@ -577,13 +587,57 @@ impl NoUnusedVarVisitor<'_, '_> {
 }
 
 impl Visit for NoUnusedVarVisitor<'_, '_> {
+  fn visit_block_stmt(&mut self, n: &deno_ast::swc::ast::BlockStmt) {
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
+  }
+
+  fn visit_for_stmt(&mut self, n: &deno_ast::swc::ast::ForStmt) {
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
+  }
+
+  fn visit_for_in_stmt(&mut self, n: &deno_ast::swc::ast::ForInStmt) {
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
+  }
+
+  fn visit_for_of_stmt(&mut self, n: &deno_ast::swc::ast::ForOfStmt) {
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
+  }
+
+  fn visit_while_stmt(&mut self, n: &deno_ast::swc::ast::WhileStmt) {
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
+  }
+
+  fn visit_do_while_stmt(&mut self, n: &deno_ast::swc::ast::DoWhileStmt) {
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
+  }
+
+  fn visit_fn_expr(&mut self, expr: &FnExpr) {
+    self.depth += 1;
+    expr.visit_children_with(self);
+    self.depth -= 1;
+  }
+
   fn visit_arrow_expr(&mut self, expr: &ArrowExpr) {
+    self.depth += 1;
     let declared_idents: Vec<Ident> = find_pat_ids(&expr.params);
 
     for ident in declared_idents {
       self.handle_id(IdentKind::Other(&ident));
     }
-    expr.body.visit_with(self)
+    expr.body.visit_with(self);
+    self.depth -= 1;
   }
 
   fn visit_fn_decl(&mut self, decl: &FnDecl) {
@@ -593,10 +647,12 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
 
     self.handle_id(IdentKind::Other(&decl.ident));
 
+    self.depth += 1;
     // If function body is not present, it's an overload definition
     if decl.function.body.is_some() {
       decl.function.visit_with(self);
     }
+    self.depth -= 1;
   }
 
   fn visit_var_decl(&mut self, n: &VarDecl) {
@@ -623,10 +679,13 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
     }
 
     self.handle_id(IdentKind::Other(&n.ident));
+    self.depth += 1;
     n.visit_children_with(self);
+    self.depth -= 1;
   }
 
   fn visit_catch_clause(&mut self, clause: &CatchClause) {
+    self.depth += 1;
     let declared_idents: Vec<Ident> = find_pat_ids(&clause.param);
 
     for ident in declared_idents {
@@ -634,11 +693,14 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
     }
 
     clause.body.visit_with(self);
+    self.depth -= 1;
   }
 
   fn visit_setter_prop(&mut self, prop: &SetterProp) {
+    self.depth += 1;
     prop.key.visit_with(self);
     prop.body.visit_with(self);
+    self.depth -= 1;
   }
 
   fn visit_constructor(&mut self, constructor: &Constructor) {
@@ -647,10 +709,13 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
       return;
     }
 
+    self.depth += 1;
     constructor.visit_children_with(self);
+    self.depth -= 1;
   }
 
   fn visit_class_method(&mut self, method: &ClassMethod) {
+    self.depth += 1;
     method.function.decorators.visit_with(self);
     method.key.visit_with(self);
 
@@ -661,9 +726,11 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
     }
 
     method.function.body.visit_with(self);
+    self.depth -= 1;
   }
 
   fn visit_private_method(&mut self, method: &PrivateMethod) {
+    self.depth += 1;
     method.function.decorators.visit_with(self);
     method.key.visit_with(self);
 
@@ -673,6 +740,7 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
     }
 
     method.function.body.visit_with(self);
+    self.depth -= 1;
   }
 
   fn visit_param(&mut self, param: &Param) {
@@ -773,6 +841,9 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
       return;
     }
     self.handle_id(IdentKind::Other(&n.id));
+    self.depth += 1;
+    n.visit_children_with(self);
+    self.depth -= 1;
   }
 
   fn visit_ts_module_decl(&mut self, n: &TsModuleDecl) {
@@ -780,7 +851,9 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
       return;
     }
 
+    self.depth += 1;
     n.body.visit_with(self);
+    self.depth -= 1;
   }
 
   fn visit_ts_namespace_decl(&mut self, n: &TsNamespaceDecl) {
@@ -788,7 +861,9 @@ impl Visit for NoUnusedVarVisitor<'_, '_> {
       return;
     }
 
+    self.depth += 1;
     n.body.visit_with(self);
+    self.depth -= 1;
   }
 
   /// no-op as export is kind of usage

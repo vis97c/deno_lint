@@ -66,6 +66,23 @@ impl<'c, 'view> NoUndefVisitor<'c, 'view> {
       return;
     }
 
+    // Vue compiler macros are globally available inside `<script setup>` block
+    // and should not trigger `no-undef` diagnostics.
+    if self.context.specifier().path().ends_with(".vue")
+      && matches!(
+        &*ident.sym,
+        "defineProps"
+          | "defineEmits"
+          | "defineExpose"
+          | "withDefaults"
+          | "defineOptions"
+          | "defineSlots"
+          | "defineModel"
+      )
+    {
+      return;
+    }
+
     self.context.add_diagnostic(
       ident.range(),
       "no-undef",
